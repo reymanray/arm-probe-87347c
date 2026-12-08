@@ -8,8 +8,6 @@ jobs:
     steps:
       - name: setup
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq adb || sudo apt-get install -y -qq android-tools-adb
           sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
           sudo mkdir -p /dev/binderfs && sudo mount -t binder binder /dev/binderfs
           sudo ln -sf /dev/binderfs/binder /dev/binder
@@ -25,24 +23,19 @@ jobs:
             androidboot.hardware=redroid androidboot.redroid_width=720 \
             androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
             androidboot.redroid_gpu_mode=guest
-          for i in $(seq 1 40); do
+          for i in $(seq 1 18); do
             sleep 10
-            ST=$(sudo docker inspect -f '{{.State.Status}}' and)
-            echo "t=${i}0s status=$ST"
-            if [ "$ST" != "running" ]; then sudo docker logs and 2>&1 | tail -30; break; fi
-            adb connect localhost:5555 >/dev/null 2>&1
-            D=$(adb devices | grep -c "localhost:5555	device" || true)
-            echo "  adb_device=$D"
-            if [ "$D" -ge 1 ]; then echo "BOOTED at t=${i}0s"; break; fi
+            B=$(sudo docker exec and /system/bin/getprop sys.boot_completed 2>&1 | tr -d '\r\n')
+            echo "t=${i}0s boot_completed=[$B]"
+            [ "$B" = "1" ] && break
           done
-      - name: info + shot
+          echo "--- top:"; sudo docker top and 2>&1 | head -15
+          echo "--- logs(full):"; sudo docker logs and 2>&1 | tail -60
+      - name: shell test
         run: |
-          adb devices
-          adb -s localhost:5555 shell getprop ro.product.model || echo "SHELL FAIL"
-          adb -s localhost:5555 shell getprop ro.build.version.release || true
-          adb -s localhost:5555 shell getprop ro.product.cpu.abi || true
-          adb -s localhost:5555 shell "getprop | grep -iE 'hardware|fingerprint|serial'" | head -20 || true
-          adb -s localhost:5555 exec-out screencap -p > shot.png || echo "screencap FAIL"
+          sudo docker exec and /system/bin/sh -c 'wm size; wm density; getprop ro.product.model; getprop ro.product.cpu.abi; getprop ro.build.fingerprint' 2>&1 || echo "EXEC FAIL"
+          sudo docker exec and /system/bin/sh -c 'screencap -p /data/local/tmp/s.png; ls -l /data/local/tmp/s.png' 2>&1 || echo "CAP FAIL"
+          sudo docker cp and:/data/local/tmp/s.png shot.png 2>&1 || echo "CP FAIL"
           ls -l shot.png
       - uses: actions/upload-artifact@v4
         if: always()
