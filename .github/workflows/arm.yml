@@ -6,35 +6,36 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
-      - name: info
+      - name: binder
         run: |
-          uname -r; nproc; free -m | head -2
-          test -e /dev/kvm && echo "KVM=yes" || echo "KVM=no"
-          docker version --format '{{.Server.Version}}' || echo "no docker"
-      - name: binder module
-        run: |
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" && echo "modprobe OK" || echo "modprobe FAIL"
-          lsmod | grep -i binder || echo "not in lsmod"
-          ls -l /dev/binder* 2>/dev/null || echo "no binder dev"
-          sudo dmesg | tail -5
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"; echo "modprobe rc=$?"
+          lsmod | grep -i binder
+          sudo mkdir -p /dev/binderfs
+          sudo mount -t binder binder /dev/binderfs && echo "binderfs mounted"
+          ls -l /dev/binderfs/
+          sudo ln -sf /dev/binderfs/binder /dev/binder
+          sudo ln -sf /dev/binderfs/hwbinder /dev/hwbinder
+          sudo ln -sf /dev/binderfs/vndbinder /dev/vndbinder
+          ls -l /dev/binder /dev/hwbinder /dev/vndbinder
       - name: redroid
         run: |
-          sudo docker pull redroid/redroid:11.0.0_arm64 2>&1 | tail -3
+          sudo docker pull redroid/redroid:11.0.0-latest 2>&1 | tail -2
           sudo docker run -d --privileged --name and -p 5555:5555 \
-            redroid/redroid:11.0.0_arm64 \
-            androidboot.hardware=redroid \
-            androidboot.redroid_width=720 androidboot.redroid_height=1280 \
-            androidboot.redroid_dpi=240 androidboot.redroid_gpu_mode=guest
-          sleep 40
+            -v /dev/binderfs:/dev/binderfs \
+            redroid/redroid:11.0.0-latest \
+            androidboot.hardware=redroid androidboot.redroid_width=720 \
+            androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
+            androidboot.redroid_gpu_mode=guest
+          sleep 45
           sudo docker ps -a
-          sudo docker logs and 2>&1 | tail -25
+          sudo docker logs and 2>&1 | tail -30
       - name: adb check
         run: |
+          sudo docker exec and ls -l /dev/binder* 2>&1 | head -5 || true
           adb connect localhost:5555 || true
           sleep 25
           adb devices
           adb -s localhost:5555 shell getprop ro.product.model || echo "SHELL FAIL"
-          adb -s localhost:5555 shell getprop ro.build.version.release || true
           adb -s localhost:5555 shell getprop ro.product.cpu.abi || true
       - name: screenshot
         run: |
