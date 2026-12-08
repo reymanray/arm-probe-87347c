@@ -8,63 +8,47 @@ jobs:
     steps:
       - name: setup
         run: |
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"; echo "modprobe rc=$?"
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
           sudo mkdir -p /dev/binderfs; sudo mount -t binder binder /dev/binderfs
           sudo ln -sf /dev/binderfs/binder /dev/binder
           sudo ln -sf /dev/binderfs/hwbinder /dev/hwbinder
           sudo ln -sf /dev/binderfs/vndbinder /dev/vndbinder
-          ls -l /dev/binderfs | head -6
-          grep -E "CONFIG_ANDROID_BINDER|CONFIG_ASHMEM|CONFIG_PSI" /boot/config-$(uname -r) 2>/dev/null | head -10 || echo "no config"
-
-      - name: test image 11
-        run: |
-          IMG=redroid/redroid:11.0.0-latest
-          sudo docker pull -q $IMG >/dev/null 2>&1
-          sudo docker rm -f t11 >/dev/null 2>&1 || true
+          sudo docker pull -q redroid/redroid:11.0.0-latest >/dev/null 2>&1
           sudo docker run -d --name t11 --privileged \
             -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
             -v /dev/vndbinder:/dev/vndbinder -p 5555:5555 \
-            $IMG androidboot.hardware=redroid androidboot.redroid_width=720 \
-            androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
-            androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
-          for i in $(seq 1 12); do
-            sleep 10
-            ST=$(sudo docker inspect -f '{{.State.Status}}' t11 2>/dev/null || echo gone)
-            B=$(sudo docker exec t11 /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')
-            echo "t=${i}0s status=$ST boot=[$B]"
-            [ "$ST" != "running" ] && break
-            [ "$B" = "1" ] && break
-          done
-          sudo docker logs t11 > /tmp/l11.txt 2>&1 || true
-          sudo docker rm -f t11 >/dev/null 2>&1 || true
-          echo "=== LOG 11 (baris: $(wc -l < /tmp/l11.txt))"; tail -50 /tmp/l11.txt
-
-      - name: test image 13
+            redroid/redroid:11.0.0-latest androidboot.hardware=redroid \
+            androidboot.redroid_width=720 androidboot.redroid_height=1280 \
+            androidboot.redroid_dpi=240 androidboot.redroid_gpu_mode=guest
+          sleep 60
+      - name: diagnose
         run: |
-          IMG=redroid/redroid:13.0.0_64only-latest
-          sudo docker pull -q $IMG >/dev/null 2>&1
-          sudo docker rm -f t13 >/dev/null 2>&1 || true
-          sudo docker run -d --name t13 --privileged \
+          echo "=== ps host (android proc)"
+          ps -eo pid,comm,args --sort=pid | grep -iE "init|zygote|adbd|servicemanager|surfaceflinger|redroid" | grep -v grep | head -20
+          echo "=== docker top"
+          sudo docker top t11 2>&1 | head -12
+          echo "=== port 5555"
+          sudo ss -ltnp 2>/dev/null | grep 5555 || echo "no listener"
+          echo "=== exec test"
+          sudo docker exec t11 /system/bin/sh -c 'echo exec_ok; getprop sys.boot_completed; getprop init.svc.zygote; getprop init.svc.adbd' 2>&1 | head -10
+          echo "=== dmesg android/avc"
+          sudo dmesg | grep -iE "avc|binder|zygote|init:|adbd|android" | tail -40
+      - name: adb over host net
+        run: |
+          sudo docker rm -f t11h >/dev/null 2>&1 || true
+          sudo docker run -d --name t11h --privileged --network host \
             -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
-            -v /dev/vndbinder:/dev/vndbinder -p 5556:5555 \
-            $IMG androidboot.hardware=redroid androidboot.redroid_width=720 \
-            androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
-            androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
-          for i in $(seq 1 12); do
-            sleep 10
-            ST=$(sudo docker inspect -f '{{.State.Status}}' t13 2>/dev/null || echo gone)
-            B=$(sudo docker exec t13 /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')
-            echo "t=${i}0s status=$ST boot=[$B]"
-            [ "$ST" != "running" ] && break
-            [ "$B" = "1" ] && break
-          done
-          sudo docker logs t13 > /tmp/l13.txt 2>&1 || true
-          sudo docker rm -f t13 >/dev/null 2>&1 || true
-          echo "=== LOG 13 (baris: $(wc -l < /tmp/l13.txt))"; tail -50 /tmp/l13.txt
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: logs
-          path: /tmp/l1*.txt
-          if-no-files-found: ignore
+            -v /dev/vndbinder:/dev/vndbinder \
+            redroid/redroid:11.0.0-latest androidboot.hardware=redroid \
+            androidboot.redroid_width=720 androidboot.redroid_height=1280 \
+            androidboot.redroid_dpi=240 androidboot.redroid_gpu_mode=guest
+          sleep 90
+          sudo apt-get install -y -qq adb >/dev/null 2>&1 || sudo apt-get install -y -qq android-tools-adb >/dev/null 2>&1
+          adb kill-server >/dev/null 2>&1
+          adb connect 127.0.0.1:5555 2>&1 | tail -2
+          sleep 10
+          adb devices -l 2>&1
+          adb -s 127.0.0.1:5555 shell 'getprop sys.boot_completed; getprop ro.product.model; getprop init.svc.zygote' 2>&1 | head -6
+          echo "=== dmesg tail after 150s"
+          sudo dmesg | tail -25
+          sudo docker rm -f t11h >/dev/null 2>&1 || true
