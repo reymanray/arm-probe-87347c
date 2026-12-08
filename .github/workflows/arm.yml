@@ -6,32 +6,50 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
-      - name: binder
+      - name: setup
         run: |
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"; echo "modprobe rc=$?"
-          lsmod | grep -i binder
-          sudo mkdir -p /dev/binderfs
-          sudo mount -t binder binder /dev/binderfs && echo "binderfs mounted"
-          ls -l /dev/binderfs/
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq adb || sudo apt-get install -y -qq android-tools-adb
+          adb version | head -1
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          sudo mkdir -p /dev/binderfs && sudo mount -t binder binder /dev/binderfs
           sudo ln -sf /dev/binderfs/binder /dev/binder
           sudo ln -sf /dev/binderfs/hwbinder /dev/hwbinder
           sudo ln -sf /dev/binderfs/vndbinder /dev/vndbinder
           ls -l /dev/binder /dev/hwbinder /dev/vndbinder
-      - name: redroid
+          sudo docker pull redroid/redroid:11.0.0-latest 2>&1 | tail -1
+      - name: redroid try1
         run: |
-          sudo docker pull redroid/redroid:11.0.0-latest 2>&1 | tail -2
-          sudo docker run -d --privileged --name and -p 5555:5555 \
-            -v /dev/binderfs:/dev/binderfs \
+          sudo docker rm -f and 2>/dev/null || true
+          sudo docker run -d --name and --privileged \
+            -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
+            -v /dev/vndbinder:/dev/vndbinder -v and-data:/data -p 5555:5555 \
             redroid/redroid:11.0.0-latest \
             androidboot.hardware=redroid androidboot.redroid_width=720 \
             androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
-            androidboot.redroid_gpu_mode=guest
-          sleep 45
-          sudo docker ps -a
-          sudo docker logs and 2>&1 | tail -30
+            androidboot.redroid_gpu_mode=guest || true
+          sleep 35
+          echo "--- state:"; sudo docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}}' and || true
+          echo "--- logs:"; sudo docker logs and 2>&1 | tail -40 || true
+      - name: redroid try2 (fallback)
+        run: |
+          ST=$(sudo docker inspect -f '{{.State.Status}}' and 2>/dev/null || echo missing)
+          echo "try1 status=$ST"
+          if [ "$ST" != "running" ]; then
+            sudo docker rm -f and 2>/dev/null || true
+            sudo docker run -d --name and --privileged --security-opt seccomp=unconfined \
+              -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
+              -v /dev/vndbinder:/dev/vndbinder -v and-data:/data -p 5555:5555 \
+              redroid/redroid:11.0.0-latest \
+              androidboot.hardware=redroid androidboot.redroid_width=720 \
+              androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
+              androidboot.redroid_gpu_mode=off || true
+            sleep 35
+            sudo docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}}' and || true
+            sudo docker logs and 2>&1 | tail -40 || true
+          fi
       - name: adb check
         run: |
-          sudo docker exec and ls -l /dev/binder* 2>&1 | head -5 || true
           adb connect localhost:5555 || true
           sleep 25
           adb devices
