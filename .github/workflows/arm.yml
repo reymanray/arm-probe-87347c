@@ -10,53 +10,38 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq adb || sudo apt-get install -y -qq android-tools-adb
-          adb version | head -1
           sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
           sudo mkdir -p /dev/binderfs && sudo mount -t binder binder /dev/binderfs
           sudo ln -sf /dev/binderfs/binder /dev/binder
           sudo ln -sf /dev/binderfs/hwbinder /dev/hwbinder
           sudo ln -sf /dev/binderfs/vndbinder /dev/vndbinder
-          ls -l /dev/binder /dev/hwbinder /dev/vndbinder
           sudo docker pull redroid/redroid:11.0.0-latest 2>&1 | tail -1
-      - name: redroid try1
+      - name: redroid
         run: |
-          sudo docker rm -f and 2>/dev/null || true
           sudo docker run -d --name and --privileged \
             -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
-            -v /dev/vndbinder:/dev/vndbinder -v and-data:/data -p 5555:5555 \
+            -v /dev/vndbinder:/dev/vndbinder -p 5555:5555 \
             redroid/redroid:11.0.0-latest \
             androidboot.hardware=redroid androidboot.redroid_width=720 \
             androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
-            androidboot.redroid_gpu_mode=guest || true
-          sleep 35
-          echo "--- state:"; sudo docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}}' and || true
-          echo "--- logs:"; sudo docker logs and 2>&1 | tail -40 || true
-      - name: redroid try2 (fallback)
+            androidboot.redroid_gpu_mode=guest
+          for i in $(seq 1 40); do
+            sleep 10
+            ST=$(sudo docker inspect -f '{{.State.Status}}' and)
+            echo "t=${i}0s status=$ST"
+            if [ "$ST" != "running" ]; then sudo docker logs and 2>&1 | tail -30; break; fi
+            adb connect localhost:5555 >/dev/null 2>&1
+            D=$(adb devices | grep -c "localhost:5555	device" || true)
+            echo "  adb_device=$D"
+            if [ "$D" -ge 1 ]; then echo "BOOTED at t=${i}0s"; break; fi
+          done
+      - name: info + shot
         run: |
-          ST=$(sudo docker inspect -f '{{.State.Status}}' and 2>/dev/null || echo missing)
-          echo "try1 status=$ST"
-          if [ "$ST" != "running" ]; then
-            sudo docker rm -f and 2>/dev/null || true
-            sudo docker run -d --name and --privileged --security-opt seccomp=unconfined \
-              -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
-              -v /dev/vndbinder:/dev/vndbinder -v and-data:/data -p 5555:5555 \
-              redroid/redroid:11.0.0-latest \
-              androidboot.hardware=redroid androidboot.redroid_width=720 \
-              androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
-              androidboot.redroid_gpu_mode=off || true
-            sleep 35
-            sudo docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}}' and || true
-            sudo docker logs and 2>&1 | tail -40 || true
-          fi
-      - name: adb check
-        run: |
-          adb connect localhost:5555 || true
-          sleep 25
           adb devices
           adb -s localhost:5555 shell getprop ro.product.model || echo "SHELL FAIL"
+          adb -s localhost:5555 shell getprop ro.build.version.release || true
           adb -s localhost:5555 shell getprop ro.product.cpu.abi || true
-      - name: screenshot
-        run: |
+          adb -s localhost:5555 shell "getprop | grep -iE 'hardware|fingerprint|serial'" | head -20 || true
           adb -s localhost:5555 exec-out screencap -p > shot.png || echo "screencap FAIL"
           ls -l shot.png
       - uses: actions/upload-artifact@v4
