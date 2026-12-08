@@ -6,40 +6,33 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
-      - name: setup
+      - name: kernel
         run: |
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
-          sudo mkdir -p /dev/binderfs && sudo mount -t binder binder /dev/binderfs
+          uname -r
+          ls /boot/config-$(uname -r) 2>/dev/null && grep -E "CONFIG_ANDROID_BINDER|CONFIG_ASHMEM|CONFIG_PSI|CONFIG_MEMFD|CONFIG_CGROUP" /boot/config-$(uname -r) | head -20 || echo "no config file"
+          ls /lib/modules/$(uname -r)/kernel/drivers/android/ 2>/dev/null || echo "no android dir"
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"; echo "modprobe rc=$?"
+          sudo mkdir -p /dev/binderfs; sudo mount -t binder binder /dev/binderfs && ls /dev/binderfs
           sudo ln -sf /dev/binderfs/binder /dev/binder
           sudo ln -sf /dev/binderfs/hwbinder /dev/hwbinder
           sudo ln -sf /dev/binderfs/vndbinder /dev/vndbinder
-          sudo docker pull redroid/redroid:11.0.0-latest 2>&1 | tail -1
-      - name: redroid
+          ls -l /dev/binder* /dev/hwbinder /dev/vndbinder 2>&1 | tail -6
+      - name: fg run (lihat error asli)
         run: |
-          sudo docker run -d --name and --privileged \
+          sudo docker pull -q redroid/redroid:11.0.0-latest
+          set +e
+          sudo timeout 30 docker run --rm --name and --privileged \
             -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
-            -v /dev/vndbinder:/dev/vndbinder -p 5555:5555 \
-            redroid/redroid:11.0.0-latest \
-            androidboot.hardware=redroid androidboot.redroid_width=720 \
-            androidboot.redroid_height=1280 androidboot.redroid_dpi=240 \
-            androidboot.redroid_gpu_mode=guest
-          for i in $(seq 1 18); do
-            sleep 10
-            B=$(sudo docker exec and /system/bin/getprop sys.boot_completed 2>&1 | tr -d '\r\n')
-            echo "t=${i}0s boot_completed=[$B]"
-            [ "$B" = "1" ] && break
-          done
-          echo "--- top:"; sudo docker top and 2>&1 | head -15
-          echo "--- logs(full):"; sudo docker logs and 2>&1 | tail -60
-      - name: shell test
+            -v /dev/vndbinder:/dev/vndbinder \
+            redroid/redroid:11.0.0-latest androidboot.hardware=redroid 2>&1 | tail -60
+          echo "rc=$?"
+          echo "--- dmesg:"; sudo dmesg | tail -20
+      - name: coba image 13
         run: |
-          sudo docker exec and /system/bin/sh -c 'wm size; wm density; getprop ro.product.model; getprop ro.product.cpu.abi; getprop ro.build.fingerprint' 2>&1 || echo "EXEC FAIL"
-          sudo docker exec and /system/bin/sh -c 'screencap -p /data/local/tmp/s.png; ls -l /data/local/tmp/s.png' 2>&1 || echo "CAP FAIL"
-          sudo docker cp and:/data/local/tmp/s.png shot.png 2>&1 || echo "CP FAIL"
-          ls -l shot.png
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shot
-          path: shot.png
-          if-no-files-found: ignore
+          sudo docker pull -q redroid/redroid:13.0.0_64only-latest
+          set +e
+          sudo timeout 25 docker run --rm --name and13 --privileged \
+            -v /dev/binder:/dev/binder -v /dev/hwbinder:/dev/hwbinder \
+            -v /dev/vndbinder:/dev/vndbinder \
+            redroid/redroid:13.0.0_64only-latest androidboot.hardware=redroid 2>&1 | tail -40
+          echo "rc13=$?"
